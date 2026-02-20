@@ -1,11 +1,13 @@
-use std::{
-    io::{self, Write},
-    time::Duration,
-};
+use std::{io::Write, thread::sleep, time::Duration};
 
 use clap::Args;
-use orbit_kernel::{RINGBUF_SIZE, RingbufType, message::Message, ringbuf::RingBuf};
 use serialport::{DataBits, StopBits};
+use spaceport::{
+    constants::{EOF, MAX_TTL, PROTOCOL_VERSION},
+    message::Message,
+    packet::Packet,
+    types::Flags,
+};
 
 #[derive(Args, Debug)]
 pub struct InvokeArgs {
@@ -13,10 +15,14 @@ pub struct InvokeArgs {
     port: String,
     #[arg(short, long, default_value = "115200")]
     baud_rate: usize,
+    #[arg(long, default_value = "0")]
+    id: u16,
+    #[arg(short, long, default_value = "0")]
+    flags: u8,
     #[arg(short, long, required = true)]
     app: String,
     #[arg(short, long, default_value = "")]
-    msgs: Vec<Vec<u8>>,
+    msg: Vec<String>,
     #[arg(short, long, default_value = "1")]
     timeout: String,
     #[arg(short, long)]
@@ -39,45 +45,49 @@ pub fn handle(args: InvokeArgs) {
         ::std::process::exit(1);
     });
 
-    let mut rb: RingBuf<RINGBUF_SIZE, RingbufType> = RingBuf::default();
+    let mut payload = [0; 1024];
+    let app_len = args.app.len();
+    payload[..app_len].copy_from_slice(args.app.as_bytes());
+    payload[app_len] = b' ';
+    let mut count = app_len + 1;
+    for m in args.msg {
+        let msg_len = m.len();
+        payload[count..count + msg_len].copy_from_slice(m.as_bytes());
+        count += msg_len;
+    }
 
-    println!(
-        "Invoke {} {:?}",
-        args.app,
-        args.msgs
-            .iter()
-            .map(|v| String::from_utf8(v.clone()).unwrap())
-            .collect::<Vec<String>>()
-    );
-    for msg in args.msgs {
-        println!();
+    let mut out = [0; 4096];
+    let packet = Packet {
+        version: PROTOCOL_VERSION,
+        flags: Flags::from_bits(args.flags).unwrap(),
+        packet_id: args.id,
+        src: 0,
+        dst: 1,
+        ttl: MAX_TTL,
+        msg_type: Message::Invoke,
+        payload: &payload[..(app_len + 1 + count)],
+    };
+    let size = packet.encode(&mut out).unwrap();
+    port.write_all(&out[..size]).unwrap();
+    port.flush().unwrap();
 
-        rb.push(Message::Invoke as u8);
-        args.app.chars().for_each(|ch| rb.push(ch as u8));
-        rb.push(' ' as u8);
-        msg.iter().for_each(|b| rb.push(*b));
-        rb.fill();
+    let mut in_buf = [0; 256];
+    let mut payload = [0; 256];
+    sleep(Duration::from_millis(
+        str::parse::<u64>(args.timeout.as_str()).unwrap(),
+    ));
 
-        if args.debug {
-            println!("Send: {:3?}", rb.buf);
+    let mut res = port.read(&mut in_buf);
+    while let Err(e) = res {
+        println!("{:?}", e);
+        res = port.read(&mut in_buf);
+    }
+
+    let packet_count = in_buf.iter().filter(|b| **b == EOF).count();
+    for p in in_buf.split_inclusive(|b| *b == EOF).take(packet_count) {
+        match Packet::decode(p, &mut payload) {
+            Ok(packet) => println!("{:?}", packet),
+            Err(e) => println!("{:?}, {:?}", e, p),
         }
-
-        port.write_all(&rb.buf).unwrap();
-
-        rb.flush();
-
-        // sleep(Duration::from_millis(wait));
-
-        // let mut buf = [0; 32];
-        let mut rc: RingBuf<RINGBUF_SIZE, RingbufType> = RingBuf::default();
-        match port.read_exact(&mut rc.buf) {
-            Ok(()) => {
-                println!("Recv: {:3?}", rc.buf);
-            }
-            Err(e) => {
-                println!("Error {:?}", e)
-            }
-        }
-        io::stdout().flush().unwrap();
     }
 }
