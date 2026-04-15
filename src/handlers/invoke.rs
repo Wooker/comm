@@ -1,11 +1,18 @@
-use std::{io::Write, thread::sleep, time::Duration};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::exit,
+    thread::sleep,
+    time::Duration,
+};
 
 use clap::Args;
 use serialport::{DataBits, StopBits};
 use spaceport::{
-    constants::{EOF, MAX_TTL, PROTOCOL_VERSION},
+    constants::{EOF, MAX_TTL, PROTOCOL_VERSION, SOF},
     message::Message,
-    packet::Packet,
+    packet::{MAX_BUFFER_LENGTH, MAX_PAYLOAD_LENGTH, Packet},
     types::Flags,
 };
 
@@ -22,72 +29,121 @@ pub struct InvokeArgs {
     #[arg(short, long, required = true)]
     app: String,
     #[arg(short, long, default_value = "")]
-    msg: Vec<String>,
+    msg: Vec<u8>,
+    #[arg(long)]
+    path: Option<String>,
     #[arg(short, long, default_value = "1")]
     timeout: String,
     #[arg(short, long)]
     debug: bool,
 }
 
+impl InvokeArgs {
+    pub fn new(port: String, app: String, msg: Vec<u8>, timeout: String) -> Self {
+        Self {
+            port,
+            baud_rate: 115200,
+            id: 0,
+            flags: 0,
+            app,
+            msg,
+            path: None,
+            timeout,
+            debug: false,
+        }
+    }
+}
+
 pub fn handle(args: InvokeArgs) {
     let stop_bits = StopBits::One;
     let data_bits = DataBits::Eight;
+    let timeout = str::parse::<u64>(args.timeout.as_str()).unwrap();
 
     let builder = serialport::new(args.port.clone(), args.baud_rate as u32)
         .stop_bits(stop_bits)
         .data_bits(data_bits)
-        .timeout(Duration::from_millis(
-            str::parse::<u64>(args.timeout.as_str()).unwrap(),
-        ));
+        .timeout(Duration::from_millis(timeout));
 
     let mut port = builder.open().unwrap_or_else(|e| {
         eprintln!("Failed to open \"{}\". Error: {}", args.port, e);
         ::std::process::exit(1);
     });
 
-    let mut payload = [0; 1024];
-    let app_len = args.app.len();
-    payload[..app_len].copy_from_slice(args.app.as_bytes());
-    payload[app_len] = b' ';
-    let mut count = app_len + 1;
-    for m in args.msg {
-        let msg_len = m.len();
-        payload[count..count + msg_len].copy_from_slice(m.as_bytes());
-        count += msg_len;
-    }
+    let offset = MAX_PAYLOAD_LENGTH;
+    let mut out = [0; MAX_BUFFER_LENGTH];
+    let mut in_buf = [0; MAX_BUFFER_LENGTH];
+    let mut payload = [0; MAX_PAYLOAD_LENGTH];
 
-    let mut out = [0; 4096];
-    let packet = Packet {
-        version: PROTOCOL_VERSION,
-        flags: Flags::from_bits(args.flags).unwrap(),
-        packet_id: args.id,
-        src: 0,
-        dst: 1,
-        ttl: MAX_TTL,
-        msg_type: Message::Invoke,
-        payload: &payload[..(app_len + 1 + count)],
+    let mut buf = Vec::new();
+    let data = if let Some(path) = args.path {
+        let mut file = File::open(PathBuf::from(path)).unwrap();
+        file.read_to_end(&mut buf).unwrap();
+        buf.as_slice()
+    } else {
+        &args.msg
     };
-    let size = packet.encode(&mut out).unwrap();
-    port.write_all(&out[..size]).unwrap();
-    port.flush().unwrap();
+    let joined = [args.app.as_bytes(), &[b' '], data].concat();
+    let chunks = joined.chunks(offset);
+    let total = chunks.len();
 
-    let mut in_buf = [0; 256];
-    let mut payload = [0; 256];
-    sleep(Duration::from_millis(
-        str::parse::<u64>(args.timeout.as_str()).unwrap(),
-    ));
+    for (i, m) in chunks.enumerate() {
+        let packet = Packet {
+            version: PROTOCOL_VERSION,
+            flags: Flags::empty().union(if i != total - 1 {
+                Flags::FRAGMENTED.union(Flags::ACK_REQUIRED)
+            } else {
+                Flags::empty()
+            }),
+            packet_id: args.id + i as u16,
+            src: 0,
+            dst: 1,
+            ttl: MAX_TTL,
+            msg_type: Message::Invoke,
+            payload: m,
+        };
 
-    let mut res = port.read(&mut in_buf);
-    while let Err(e) = res {
-        println!("{:?}", e);
-        res = port.read(&mut in_buf);
-    }
+        // Encode and send the packet
+        packet
+            .encode(&mut out)
+            .and_then(|size| {
+                args.debug.then(|| println!("Sent: {:?}", &packet));
+                // args.debug.then(|| println!("Sending: {:?}", &out[..size]));
+                port.write(&out[..size])
+                    .map_err(|_| spaceport::error::EncodeError::BufferTooSmall)
+            })
+            .unwrap();
+        port.flush().unwrap();
 
-    let packet_count = in_buf.iter().filter(|b| **b == EOF).count();
-    for p in in_buf.split_inclusive(|b| *b == EOF).take(packet_count) {
-        match Packet::decode(p, &mut payload) {
-            Ok(packet) => println!("{:?}", packet),
-            Err(e) => println!("{:?}, {:?}", e, p),
+        // Wait to receive some bytes
+        sleep(Duration::from_millis(timeout + i as u64));
+
+        // Read the reply
+        match port.read(&mut in_buf) {
+            Ok(_) => {}
+            Err(e) => {
+                println!("Error: {}", e.to_string());
+                exit(1);
+            }
+        }
+
+        let packet_count = in_buf.iter().filter(|b| **b == EOF || **b == SOF).count() / 2;
+        for p in in_buf.split_inclusive(|b| *b == EOF).take(packet_count) {
+            match Packet::decode(p, &mut payload) {
+                Ok(packet) => {
+                    print!("Recv: {:?}", packet);
+                    if let Ok(string) = String::from_utf8(packet.payload.to_vec()) {
+                        println!(" {}", string);
+                    } else {
+                        println!();
+                    }
+
+                    if packet.flags.contains(Flags::ERROR) {
+                        println!("Error: reply is error");
+                        exit(1);
+                    }
+                }
+                Err(e) => println!("{:?} {:?}", e, p),
+            }
         }
     }
 }

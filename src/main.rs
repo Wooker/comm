@@ -1,10 +1,6 @@
 use clap::{Parser, Subcommand};
 
-mod handlers;
-
-use handlers::invoke::InvokeArgs;
-
-use crate::handlers::kernel_version::KernelVersionArgs;
+use comm::{Cmd, handlers};
 
 #[derive(Parser, Debug)]
 struct Cli {
@@ -12,12 +8,6 @@ struct Cli {
     cmd: Cmd,
     #[arg(short)]
     debug: bool,
-}
-
-#[derive(Subcommand, Debug)]
-enum Cmd {
-    Invoke(InvokeArgs),
-    KernelVersion(KernelVersionArgs),
 }
 
 fn main() {
