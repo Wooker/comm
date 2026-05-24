@@ -1,5 +1,4 @@
 use clap::{Parser, Subcommand};
-
 use comm::{Cmd, handlers};
 
 #[derive(Parser, Debug)]
@@ -17,7 +16,8 @@ fn main() {
     }
 
     match cli.cmd {
-        Cmd::Invoke(args) => handlers::invoke::handle(args),
+        Cmd::Invoke(args) => match handlers::invoke::handle(args){_=>{}},
+        Cmd::Listen(args) => handlers::listen::handle(args),
         Cmd::KernelVersion(args) => handlers::kernel_version::handle(args),
     }
 }

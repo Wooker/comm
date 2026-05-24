@@ -54,7 +54,7 @@ impl InvokeArgs {
     }
 }
 
-pub fn handle(args: InvokeArgs) {
+pub fn handle(args: InvokeArgs) -> Result<(), ()> {
     let stop_bits = StopBits::One;
     let data_bits = DataBits::Eight;
     let timeout = str::parse::<u64>(args.timeout.as_str()).unwrap();
@@ -122,7 +122,7 @@ pub fn handle(args: InvokeArgs) {
             Ok(_) => {}
             Err(e) => {
                 println!("Error: {}", e.to_string());
-                exit(1);
+                return Err(());
             }
         }
 
@@ -130,20 +130,25 @@ pub fn handle(args: InvokeArgs) {
         for p in in_buf.split_inclusive(|b| *b == EOF).take(packet_count) {
             match Packet::decode(p, &mut payload) {
                 Ok(packet) => {
-                    print!("Recv: {:?}", packet);
-                    if let Ok(string) = String::from_utf8(packet.payload.to_vec()) {
-                        println!(" {}", string);
-                    } else {
-                        println!();
-                    }
-
                     if packet.flags.contains(Flags::ERROR) {
                         println!("Error: reply is error");
-                        exit(1);
+                        return Err(());
+                    } else {
+                        print!("Recv: {:?}", packet);
+                        if let Ok(string) = String::from_utf8(packet.payload.to_vec()) {
+                            println!(" {}", string);
+                        } else {
+                            println!();
+                        }
                     }
+
                 }
-                Err(e) => println!("{:?} {:?}", e, p),
+                Err(e) => {
+                    println!("{:?} {:?}", e, p);
+                    return Err(());
+                },
             }
         }
     }
+    Ok(())
 }
