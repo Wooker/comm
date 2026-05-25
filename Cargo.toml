@@ -1,11 +1,11 @@
 [package]
 name = "comm"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 
 [dependencies]
 serialport = "4.7.1"
 clap = { version = "4.5.48", features = [ "derive" ] }
 serde_json = "*"
-orbit-kernel = { path = "../orbit/orbit-kernel" }
-spaceport = { path = "../spaceport" }
+orbit-kernel = { git = "https://github.com/Wooker/orbit.git", branch = "alloc_memory_wip", package = "orbit-kernel"}
+spaceport = { git = "https://github.com/Wooker/spaceport.git" }
