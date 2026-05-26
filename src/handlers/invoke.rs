@@ -130,23 +130,21 @@ pub fn handle(args: InvokeArgs) -> Result<(), ()> {
         for p in in_buf.split_inclusive(|b| *b == EOF).take(packet_count) {
             match Packet::decode(p, &mut payload) {
                 Ok(packet) => {
+                    print!("Recv: {:?}", packet);
+                    if let Ok(string) = String::from_utf8(packet.payload.to_vec()) {
+                        println!(" {}", string);
+                    } else {
+                        println!();
+                    }
                     if packet.flags.contains(Flags::ERROR) {
                         println!("Error: reply is error");
                         return Err(());
-                    } else {
-                        print!("Recv: {:?}", packet);
-                        if let Ok(string) = String::from_utf8(packet.payload.to_vec()) {
-                            println!(" {}", string);
-                        } else {
-                            println!();
-                        }
                     }
-
                 }
                 Err(e) => {
                     println!("{:?} {:?}", e, p);
                     return Err(());
-                },
+                }
             }
         }
     }
